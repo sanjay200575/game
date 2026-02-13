@@ -1,0 +1,569 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Russian Roulette</title>
+    <style>
+        body {
+            background-color: #1a1a1a;
+            color: #eee;
+            font-family: 'Courier New', Courier, monospace;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            justify-content: center;
+            height: 100vh;
+            margin: 0;
+        }
+
+        canvas {
+            background-color: #000;
+            border: 4px solid #444;
+            box-shadow: 0 0 20px rgba(0,0,0,0.5);
+            display: block;
+        }
+
+        #ui-layer {
+            width: 800px;
+            display: flex;
+            justify-content: center;
+            background: #333;
+            padding: 15px;
+            box-sizing: border-box;
+            border-top: 2px solid #555;
+            gap: 20px;
+        }
+
+        button {
+            background: #c92a2a;
+            color: #fff;
+            border: 2px solid #e03131;
+            padding: 10px 30px;
+            font-family: inherit;
+            font-size: 18px;
+            font-weight: bold;
+            cursor: pointer;
+            transition: all 0.2s;
+        }
+
+        button:hover:not(:disabled) {
+            background: #e03131;
+            box-shadow: 0 0 10px rgba(255, 0, 0, 0.4);
+        }
+
+        button:disabled {
+            background: #555;
+            border-color: #666;
+            color: #888;
+            cursor: not-allowed;
+        }
+
+        #log {
+            width: 800px;
+            height: 150px;
+            background: #111;
+            border: 4px solid #444;
+            border-top: none;
+            overflow-y: scroll;
+            padding: 10px;
+            box-sizing: border-box;
+            font-size: 14px;
+            color: #aaa;
+        }
+
+        .log-entry { margin-bottom: 4px; border-bottom: 1px solid #222; padding-bottom: 2px; }
+        .log-bang { color: #ff6b6b; font-weight: bold; font-size: 1.1em; }
+        .log-click { color: #51cf66; }
+        .log-info { color: #74c0fc; }
+        .log-turn { color: #fcc419; }
+
+    </style>
+</head>
+<body>
+
+    <canvas id="gameCanvas" width="800" height="500"></canvas>
+    <div id="ui-layer">
+        <div id="game-controls">
+            <button id="btn-trigger" onclick="game.playerPullTrigger()">PULL TRIGGER</button>
+            <button id="btn-restart" onclick="game.init()" style="display:none; background-color: #1c7ed6; border-color: #228be6;">RESTART</button>
+        </div>
+        
+        <div id="betting-controls" style="display:none; align-items: center; gap: 15px;">
+            <span style="color: #fcc419; font-weight: bold;">BET ON SURVIVOR:</span>
+            <select id="bet-target" style="padding: 8px; background: #222; color: #fff; border: 1px solid #555; font-family: inherit;"></select>
+            <input type="number" id="bet-amount" value="10" min="1" style="width: 80px; padding: 8px; background: #222; color: #fff; border: 1px solid #555; font-family: inherit;">
+            <button onclick="game.placeBet()" style="background: #fcc419; color: #000; border-color: #e0a800; padding: 8px 20px;">PLACE BET</button>
+            <button onclick="game.openShop()" style="background: #444; color: #fff; border-color: #666; padding: 8px 15px;">SHOP</button>
+        </div>
+    </div>
+    
+    <div id="shop-overlay" style="display:none; position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%); background: #222; border: 4px solid #fcc419; padding: 20px; flex-direction: column; gap: 15px; box-shadow: 0 0 30px rgba(0,0,0,0.8); z-index: 100; width: 400px; text-align: center;">
+        <h2 style="color: #fcc419; margin: 0;">ITEM SHOP</h2>
+        <div style="display: flex; justify-content: space-around; width: 100%;">
+            <button onclick="game.buyItem('vest')" style="font-size: 14px; padding: 10px;">KEVLAR VEST<br><span style="color: #aaa;">50 Coins</span><br><span style="font-size:10px; color:#777;">50% Survival Chance</span></button>
+            <button onclick="game.buyItem('life')" style="font-size: 14px; padding: 10px;">EXTRA LIFE<br><span style="color: #aaa;">100 Coins</span><br><span style="font-size:10px; color:#777;">100% Survival Chance</span></button>
+        </div>
+        <div id="shop-status" style="color: #fff;"></div>
+        <button onclick="game.closeShop()" style="background: #555; border-color: #777;">CLOSE</button>
+    </div>
+
+    <div id="coin-display" style="position: absolute; top: 20px; right: 20px; font-size: 24px; color: #fcc419; font-weight: bold; text-shadow: 2px 2px 0 #000;">
+        COINS: 100
+    </div>
+    <div id="high-score-display" style="position: absolute; top: 55px; right: 20px; font-size: 16px; color: #888; font-weight: bold; text-shadow: 1px 1px 0 #000;">
+        HIGH SCORE: 100
+    </div>
+    <div id="log"></div>
+
+<script>
+
+class Actor {
+    constructor(name, isBot, x, y) {
+        this.name = name;
+        this.isBot = isBot;
+        this.alive = true;
+        this.x = x;
+        this.y = y;
+        this.radius = 40;
+    }
+
+    draw(ctx, isCurrentTurn) {
+        ctx.beginPath();
+        ctx.arc(this.x, this.y, this.radius, 0, Math.PI * 2);
+        ctx.fillStyle = this.alive ? (this.isBot ? '#ced4da' : '#4dabf7') : '#444';
+        if (isCurrentTurn && this.alive) {
+            ctx.fillStyle = '#fcc419'; // Highlight active player
+            ctx.shadowBlur = 15;
+            ctx.shadowColor = '#fcc419';
+        }
+        ctx.fill();
+        ctx.shadowBlur = 0;
+        ctx.lineWidth = 3;
+        ctx.strokeStyle = isCurrentTurn ? '#fff' : '#222';
+        ctx.stroke();
+
+        // Draw Name
+        ctx.fillStyle = this.alive ? '#fff' : '#666';
+        ctx.font = '16px Courier New';
+        ctx.textAlign = 'center';
+        ctx.fillText(this.name, this.x, this.y + this.radius + 25);
+        
+        if (!this.alive) {
+            ctx.strokeStyle = '#ff6b6b';
+            ctx.lineWidth = 4;
+            ctx.beginPath();
+            ctx.moveTo(this.x - 20, this.y - 20);
+            ctx.lineTo(this.x + 20, this.y + 20);
+            ctx.moveTo(this.x + 20, this.y - 20);
+            ctx.lineTo(this.x - 20, this.y + 20);
+            ctx.stroke();
+        }
+    }
+}
+
+const game = {
+    canvas: document.getElementById('gameCanvas'),
+    ctx: document.getElementById('gameCanvas').getContext('2d'),
+    logEl: document.getElementById('log'),
+    btnTrigger: document.getElementById('btn-trigger'),
+    btnRestart: document.getElementById('btn-restart'),
+    betControls: document.getElementById('betting-controls'),
+    gameControls: document.getElementById('game-controls'),
+    betTarget: document.getElementById('bet-target'),
+    betAmount: document.getElementById('bet-amount'),
+    coinDisplay: document.getElementById('coin-display'),
+    highScoreDisplay: document.getElementById('high-score-display'),
+    shopOverlay: document.getElementById('shop-overlay'),
+    shopStatus: document.getElementById('shop-status'),
+    audioCtx: null,
+
+    actors: [],
+    turnIndex: 0,
+    chamberCount: 6,
+    bulletPosition: 0,
+    currentChamber: 0,
+    state: 'START', // START, PLAYER_TURN, BOT_TURN, ANIMATING, GAME_OVER
+    
+    cylinderRotation: 0,
+    coins: 100,
+    highScore: 100,
+    currentBet: null,
+    playerItems: { vest: 0, life: 0 },
+
+    init() {
+        this.actors = [
+            new Actor("You", false, 400, 400),
+            new Actor("Bot 1", true, 200, 250),
+            new Actor("Bot 2", true, 400, 100),
+            new Actor("Bot 3", true, 600, 250)
+        ];
+        this.turnIndex = 0; // Player starts
+        this.logEl.innerHTML = '';
+        this.btnRestart.style.display = 'none';
+        this.btnTrigger.style.display = 'none';
+        
+        if (this.coins <= 0) {
+            this.coins = 10;
+            this.log("You were broke. The house gave you 10 coins.", "log-info");
+            this.playerItems = { vest: 0, life: 0 };
+        }
+
+        // Load High Score
+        const savedScore = localStorage.getItem('rr_highscore');
+        if (savedScore) this.highScore = parseInt(savedScore);
+        if (this.coins > this.highScore) this.highScore = this.coins;
+
+        // Setup Betting
+        this.state = 'BETTING';
+        this.gameControls.style.display = 'none';
+        this.betControls.style.display = 'flex';
+        
+        // Populate select
+        this.betTarget.innerHTML = '';
+        this.actors.forEach((actor, index) => {
+            const option = document.createElement('option');
+            option.value = index;
+            option.text = actor.name + " (x4)";
+            this.betTarget.appendChild(option);
+        });
+
+        this.updateCoinDisplay();
+        this.log("Welcome. Place your bet to start.", "log-info");
+        this.draw();
+    },
+
+    openShop() {
+        this.shopOverlay.style.display = 'flex';
+        this.updateShopStatus();
+    },
+
+    closeShop() {
+        this.shopOverlay.style.display = 'none';
+    },
+
+    updateShopStatus() {
+        this.shopStatus.innerHTML = `Inventory:<br>Vests: ${this.playerItems.vest} | Extra Lives: ${this.playerItems.life}`;
+    },
+
+    buyItem(type) {
+        const prices = { vest: 50, life: 100 };
+        const price = prices[type];
+        
+        if (this.coins >= price) {
+            this.coins -= price;
+            this.playerItems[type]++;
+            this.updateCoinDisplay();
+            this.updateShopStatus();
+            this.log(`Bought ${type === 'vest' ? 'Kevlar Vest' : 'Extra Life'}.`, "log-info");
+        } else {
+            this.shopStatus.innerHTML += `<br><span style="color:#ff6b6b">Not enough coins!</span>`;
+            setTimeout(() => this.updateShopStatus(), 1000);
+        }
+    },
+
+    placeBet() {
+        this.ensureAudio();
+        const amount = parseInt(this.betAmount.value);
+        const targetIndex = parseInt(this.betTarget.value);
+
+        if (isNaN(amount) || amount <= 0) {
+            this.log("Invalid bet amount.", "log-bang");
+            return;
+        }
+        if (amount > this.coins) {
+            this.log("Not enough coins!", "log-bang");
+            return;
+        }
+
+        this.coins -= amount;
+        this.currentBet = { index: targetIndex, amount: amount };
+        this.updateCoinDisplay();
+        
+        this.log(`Bet placed: ${amount} coins on ${this.actors[targetIndex].name}.`, "log-info");
+        
+        this.betControls.style.display = 'none';
+        this.gameControls.style.display = 'block';
+        this.btnTrigger.style.display = 'block';
+        
+        this.reloadGun();
+        this.startTurn();
+    },
+
+    updateCoinDisplay() {
+        if (this.coins > this.highScore) {
+            this.highScore = this.coins;
+            localStorage.setItem('rr_highscore', this.highScore);
+        }
+        this.coinDisplay.innerText = `COINS: ${this.coins}`;
+        this.highScoreDisplay.innerText = `HIGH SCORE: ${this.highScore}`;
+    },
+
+    reloadGun() {
+        this.playSound('spin');
+        this.log("Spinning the cylinder...", "log-info");
+        this.bulletPosition = Math.floor(Math.random() * this.chamberCount);
+        this.currentChamber = 0;
+        this.cylinderRotation = 0;
+    },
+
+    startTurn() {
+        const actor = this.actors[this.turnIndex];
+        
+        if (!actor.alive) {
+            this.nextTurn();
+            return;
+        }
+
+        this.draw();
+
+        if (actor.isBot) {
+            this.state = 'BOT_TURN';
+            this.btnTrigger.disabled = true;
+            this.log(`${actor.name} is thinking...`, "log-turn");
+            setTimeout(() => this.fire(actor), 1000 + Math.random() * 1000);
+        } else {
+            this.state = 'PLAYER_TURN';
+            this.btnTrigger.disabled = false;
+            this.log("Your turn. Pull the trigger.", "log-turn");
+        }
+    },
+
+    playerPullTrigger() {
+        this.ensureAudio();
+        if (this.state !== 'PLAYER_TURN') return;
+        this.btnTrigger.disabled = true;
+        this.fire(this.actors[this.turnIndex]);
+    },
+
+    fire(actor) {
+        this.state = 'ANIMATING';
+        
+        // Visual effect of cylinder rotating slightly before firing
+        let spin = 0;
+        const interval = setInterval(() => {
+            this.cylinderRotation += 0.2;
+            if (spin % 2 === 0) this.playSound('click-soft');
+            this.draw();
+            spin++;
+            if (spin > 10) {
+                clearInterval(interval);
+                this.resolveShot(actor);
+            }
+        }, 50);
+    },
+
+    resolveShot(actor) {
+        if (this.currentChamber === this.bulletPosition) {
+            // Check for save items BEFORE killing
+            let saved = false;
+            if (!actor.isBot) {
+                if (this.playerItems.life > 0) {
+                    this.playerItems.life--;
+                    this.log(`BANG! ...but Extra Life saved you!`, "log-click");
+                    this.playSound('bang');
+                    saved = true;
+                } else if (this.playerItems.vest > 0) {
+                    this.playerItems.vest--;
+                    if (Math.random() < 0.5) {
+                        this.log(`BANG! ...Vest blocked the bullet!`, "log-click");
+                        this.playSound('bang');
+                        saved = true;
+                    } else {
+                        this.log(`BANG! Vest failed!`, "log-bang");
+                    }
+                }
+            }
+
+            if (saved) {
+                setTimeout(() => {
+                    this.reloadGun();
+                    this.nextTurn();
+                }, 2000);
+                return;
+            }
+
+            // BANG
+            this.playSound('bang');
+            this.log(`BANG! ${actor.name} is eliminated!`, "log-bang");
+            actor.alive = false;
+            
+            // Screen shake effect
+            this.ctx.translate(Math.random() * 10 - 5, Math.random() * 10 - 5);
+            setTimeout(() => this.ctx.setTransform(1, 0, 0, 1, 0, 0), 100);
+
+            const survivors = this.actors.filter(a => a.alive);
+            
+            if (survivors.length === 1) {
+                this.gameOver(survivors[0]);
+            } else {
+                if (!actor.isBot) {
+                    this.log("You died! Spectating remaining bots...", "log-bang");
+                }
+                // Reload for survivors
+                setTimeout(() => {
+                    this.reloadGun();
+                    this.nextTurn();
+                }, 2000);
+            }
+        } else {
+            // CLICK
+            this.playSound('click');
+            this.log(`*Click*... ${actor.name} survives.`, "log-click");
+            this.currentChamber++;
+            setTimeout(() => this.nextTurn(), 1000);
+        }
+        this.draw();
+    },
+
+    nextTurn() {
+        this.turnIndex = (this.turnIndex + 1) % this.actors.length;
+        this.startTurn();
+    },
+
+    gameOver(winner) {
+        this.state = 'GAME_OVER';
+        this.btnTrigger.style.display = 'none';
+        this.btnRestart.style.display = 'block';
+        
+        const playerWon = !winner.isBot;
+        if (playerWon) {
+            this.log("Congratulations! You are the last survivor!", "log-info");
+        } else {
+            this.log(`${winner.name} is the last survivor.`, "log-turn");
+        }
+
+        // Settle Bet
+        if (this.actors.indexOf(winner) === this.currentBet.index) {
+            const winAmount = this.currentBet.amount * 4;
+            this.coins += winAmount;
+            this.log(`WINNER! You won ${winAmount} coins!`, "log-click");
+        } else {
+            this.log(`You lost your bet of ${this.currentBet.amount} coins.`, "log-bang");
+        }
+        this.updateCoinDisplay();
+        this.draw();
+    },
+
+    draw() {
+        // Clear
+        this.ctx.fillStyle = '#000';
+        this.ctx.fillRect(0, 0, this.canvas.width, this.canvas.height);
+
+        // Draw Center Cylinder (Visual only)
+        this.ctx.save();
+        this.ctx.translate(400, 250);
+        this.ctx.rotate(this.cylinderRotation);
+        
+        // Cylinder Body
+        this.ctx.fillStyle = '#333';
+        this.ctx.beginPath();
+        this.ctx.arc(0, 0, 60, 0, Math.PI * 2);
+        this.ctx.fill();
+        this.ctx.strokeStyle = '#555';
+        this.ctx.lineWidth = 4;
+        this.ctx.stroke();
+
+        // Chambers
+        for (let i = 0; i < 6; i++) {
+            const angle = (i / 6) * Math.PI * 2;
+            const cx = Math.cos(angle) * 35;
+            const cy = Math.sin(angle) * 35;
+            
+            this.ctx.beginPath();
+            this.ctx.arc(cx, cy, 10, 0, Math.PI * 2);
+            this.ctx.fillStyle = '#111';
+            this.ctx.fill();
+        }
+        
+        this.ctx.restore();
+
+        // Draw Actors
+        const currentActor = this.actors[this.turnIndex];
+        this.actors.forEach(actor => {
+            actor.draw(this.ctx, actor === currentActor && this.state !== 'GAME_OVER');
+        });
+
+        // Draw Inventory Icons for Player
+        if (this.playerItems.vest > 0 || this.playerItems.life > 0) {
+            this.ctx.fillStyle = '#fff';
+            this.ctx.font = '12px Courier New';
+            this.ctx.textAlign = 'left';
+            let text = "Items: ";
+            if (this.playerItems.vest > 0) text += `[Vest x${this.playerItems.vest}] `;
+            if (this.playerItems.life > 0) text += `[Life x${this.playerItems.life}]`;
+            this.ctx.fillText(text, 10, 480);
+        }
+    },
+
+    log(msg, cssClass) {
+        const div = document.createElement('div');
+        div.className = `log-entry ${cssClass}`;
+        div.innerText = `> ${msg}`;
+        this.logEl.prepend(div);
+    },
+
+    ensureAudio() {
+        if (!this.audioCtx) {
+            this.audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+        }
+        if (this.audioCtx.state === 'suspended') {
+            this.audioCtx.resume();
+        }
+    },
+
+    playSound(type) {
+        if (!this.audioCtx) return;
+        const ctx = this.audioCtx;
+        const t = ctx.currentTime;
+
+        if (type === 'click' || type === 'click-soft') {
+            const osc = ctx.createOscillator();
+            const gain = ctx.createGain();
+            osc.type = 'triangle';
+            osc.frequency.setValueAtTime(type === 'click' ? 1200 : 800, t);
+            osc.frequency.exponentialRampToValueAtTime(100, t + 0.1);
+            
+            gain.gain.setValueAtTime(type === 'click' ? 0.3 : 0.1, t);
+            gain.gain.exponentialRampToValueAtTime(0.01, t + 0.1);
+            
+            osc.connect(gain);
+            gain.connect(ctx.destination);
+            osc.start(t);
+            osc.stop(t + 0.1);
+        } 
+        else if (type === 'bang') {
+            const bufferSize = ctx.sampleRate * 0.5;
+            const buffer = ctx.createBuffer(1, bufferSize, ctx.sampleRate);
+            const data = buffer.getChannelData(0);
+            for (let i = 0; i < bufferSize; i++) {
+                data[i] = Math.random() * 2 - 1;
+            }
+            const noise = ctx.createBufferSource();
+            noise.buffer = buffer;
+            const gain = ctx.createGain();
+            const filter = ctx.createBiquadFilter();
+            
+            filter.type = 'lowpass';
+            filter.frequency.value = 1000;
+
+            gain.gain.setValueAtTime(1, t);
+            gain.gain.exponentialRampToValueAtTime(0.01, t + 0.5);
+            
+            noise.connect(filter);
+            filter.connect(gain);
+            gain.connect(ctx.destination);
+            noise.start(t);
+        } else if (type === 'spin') {
+            for(let i=0; i<10; i++) {
+                setTimeout(() => this.playSound('click-soft'), i * 60);
+            }
+        }
+    }
+};
+
+game.init();
+
+</script>
+</body>
+</html>
